@@ -1,0 +1,11 @@
+[project]
+name = "ssb64-moveset-file-editor"
+# A release's version is in the VERSION file that the release build adds
+version = "0"
+requires-python = "==3.15.*"
+dependencies = [
+    "pyside6-essentials",
+]
+
+[tool.uv]
+package = false

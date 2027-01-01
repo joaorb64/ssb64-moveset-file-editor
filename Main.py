@@ -1,11 +1,12 @@
 import os
 import sys
+import traceback
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
     QTextEdit, QTreeView, QPushButton, QMenu, QAbstractItemView,
     QItemDelegate, QComboBox, QSpinBox, QDoubleSpinBox,
     QFileDialog, QMessageBox, QToolTip, QStyle, QFrame,
-    QTabWidget, QLabel,
+    QTabWidget, QLabel, QCheckBox,
 )
 from PySide6.QtGui import (
     QIcon, QAction, QStandardItem, QStandardItemModel, QKeySequence, QShortcut,
@@ -19,6 +20,8 @@ from typing import List
 import Command
 import DataType
 import ThrowData
+import timing
+import updater
 
 
 # Each command type gets a stable color derived from its class name on first use.
@@ -59,7 +62,7 @@ SUMMARY_FIELDS = {
     "CLEAR_HITBOX":                  ["hitbox_id"],
     "SET_HITBOX_DAMAGE":             ["attack_id", "damage"],
     "SET_HITBOX_SIZE":               ["attack_id", "size"],
-    "SET_FRAME_SPEED_MULTIPLIER":    ["fsm"],
+    "SET_FRAME_SPEED_MULTIPLIER":    ["fsm", "speed_flag"],
     "SET_ARMOR":                     ["value"],
     "TOPJOINT_TRANSLATION_MULTI":    ["value"],
     "SET_Y_VEL":                     ["value"],
@@ -69,6 +72,7 @@ SUMMARY_FIELDS = {
     "SET_HITBOX_HITLAG_MULT":        ["hitbox_id", "multiplier"],
     "SET_HITBOX_DI_MULT":            ["hitbox_id", "multiplier"],
     "OVERRIDE_HITBOX_DIRECTION":     ["hitbox_id", "direction"],
+    "SET_FRAME_SPEED_MULTIPLIER_THIS_FRAME": ["fsm", "speed_flag"],
     "GO_TO_MOVESET_FILE":            ["offset"],
     "L_VOICE_SFX":                   ["sfx", "alt_sfx"],
     "RANDOM_SFX":                    ["chance", "sfx_type"],
@@ -100,91 +104,37 @@ def get_command_color(cmd) -> tuple:
     return _type_color_cache[key]
 
 
-# Loops are genuinely simulated pass-by-pass (see _simulate_range) rather than
-# computed with a single-pass-times-iterations shortcut, because that
-# shortcut is wrong whenever a loop body contains AFTER: ftmain.c computes
-# `script_wait = value - anim_frame`, so on the 2nd+ pass through the same
-# AFTER, anim_frame is often already at (or past) the target and the "wait"
-# costs 0 frames — it's only a real delay on the first pass. Simulating for
-# real handles that automatically, for both display and the running total
-# carried past the loop.
-_LOOP_SIM_CAP = 1000    # cap simulated passes per loop; guards against a huge/corrupt iteration count hanging the GUI
 _FRAME_DISPLAY_CAP = 8  # cap how many per-pass frame numbers are shown per row
 
 
-def _find_matching_loop_end(commands, start_idx: int, limit: int) -> int:
-    """Bracket-match: index of the LOOP_END that closes commands[start_idx]
-    (a LOOP_START), searching only within [start_idx, limit)."""
-    depth = 0
-    for j in range(start_idx, limit):
-        if isinstance(commands[j], Command.LOOP_START):
-            depth += 1
-        elif isinstance(commands[j], Command.LOOP_END):
-            depth -= 1
-            if depth == 0:
-                return j
-    return limit - 1  # malformed/unmatched; fall back rather than crash
-
-
-def _simulate_range(commands, start: int, end: int, running: int):
-    """Simulate commands[start:end] once, starting at frame `running`.
-    Returns (frames_by_index, end_running), where frames_by_index maps each
-    visited command's index to the list of frames it executed on (more than
-    one entry when it sits inside a loop that got expanded below it)."""
-    frames_by_index: dict = {}
-    i = start
-    while i < end:
-        cmd = commands[i]
-        frames_by_index.setdefault(i, []).append(running)
-        if isinstance(cmd, Command.WAIT):
-            running += cmd.time.value
-            i += 1
-        elif isinstance(cmd, Command.AFTER):
-            running = cmd.time.value
-            i += 1
-        elif isinstance(cmd, Command.LOOP_START):
-            body_start = i + 1
-            body_end = _find_matching_loop_end(commands, i, end)
-            iterations = min(cmd.iterations.value, _LOOP_SIM_CAP)
-            for _ in range(iterations):
-                sub_frames, running = _simulate_range(commands, body_start, body_end, running)
-                for idx, flist in sub_frames.items():
-                    frames_by_index.setdefault(idx, []).extend(flist)
-                # LOOP_END is the per-pass loop-check; it runs once per pass too
-                frames_by_index.setdefault(body_end, []).append(running)
-            i = body_end + 1
-        else:
-            i += 1
-    return frames_by_index, running
-
-
-def compute_layout(commands: List["Command.BaseCommand"]):
+def compute_layout(commands: List["Command.BaseCommand"], draws_frame_0: bool = False):
     """Compute, per top-level command:
-    - the list of frame numbers it executes on — one entry per pass through
-      any loop(s) it sits inside (a single entry otherwise);
+    - the game frames it runs on — one entry per pass through any loop(s) it
+      sits inside, empty if it never runs (see timing.py);
+    - the animation frame on each of those;
     - its loop nesting depth (LOOP_START/LOOP_END sit at their loop's
       enclosing depth; everything between them is one level deeper).
-
-    Frames start counting at 1 (the first frame of the script). WAIT
-    (SyncWait) is relative (`script_wait += value`); AFTER (AsyncWait) is an
-    absolute jump to frame `value` (`script_wait = value - anim_frame`).
     """
     depths: List[int] = []
     depth = 0
-    loop_stack = []
     for cmd in commands:
-        closes_loop = isinstance(cmd, Command.LOOP_END) and loop_stack
-        if closes_loop:
+        if isinstance(cmd, Command.LOOP_END) and depth:
             depth -= 1
-            loop_stack.pop()
         depths.append(depth)
         if isinstance(cmd, Command.LOOP_START):
-            loop_stack.append(True)
             depth += 1
 
-    frames_by_index, _ = _simulate_range(commands, 0, len(commands), 1)
-    frame_lists = [frames_by_index.get(i, [1]) for i in range(len(commands))]
-    return frame_lists, depths
+    runs = timing.simulate(commands, draws_frame_0)
+    frame_lists = [[f for f, _ in runs.get(i, [])] for i in range(len(commands))]
+    anim_lists = [[a for _, a in runs.get(i, [])] for i in range(len(commands))]
+    return frame_lists, anim_lists, depths
+
+
+def format_anim_tooltip(anims) -> str:
+    if not anims:
+        return "Not reached"
+    shown = ", ".join(f"{a:.2f}".rstrip("0").rstrip(".") for a in anims[:_FRAME_DISPLAY_CAP])
+    return f"Animation frame {shown}" + ("…" if len(anims) > _FRAME_DISPLAY_CAP else "")
 
 
 def format_command_label(comm, depth: int = 0) -> str:
@@ -415,6 +365,12 @@ class BinaryFileViewer(QMainWindow):
         collapse_btn.clicked.connect(lambda: self.tree.collapseAll())
         tree_btn_layout.addWidget(expand_btn)
         tree_btn_layout.addWidget(collapse_btn)
+        self.frame_0_box = QCheckBox("Action draws frame 0")
+        self.frame_0_box.setToolTip(
+            "Tick for actions that show animation frame 0 (dash attack, ledge attacks...).\n"
+            "Most attacks don't, so leave it off for them.")
+        self.frame_0_box.toggled.connect(lambda _: self._refresh_command_labels())
+        tree_btn_layout.addWidget(self.frame_0_box)
         tree_layout.addWidget(tree_buttons)
 
         self.tree = QTreeView(self)
@@ -516,6 +472,12 @@ class BinaryFileViewer(QMainWindow):
         redo_action.setShortcut(QKeySequence.StandardKey.Redo)
         redo_action.triggered.connect(self.redo)
         edit_menu.addAction(redo_action)
+
+        self.update_checker = updater.UpdateChecker(self, self.confirm_discard)
+        help_menu = menubar.addMenu("Help")
+        check_action = QAction("Check for Updates...", self)
+        check_action.triggered.connect(lambda: self.update_checker.check(True))
+        help_menu.addAction(check_action)
 
         # ── Signal wiring ────────────────────────────────────────────
         self.binary_text.textChanged.connect(self.update_decoded_data)
@@ -638,6 +600,26 @@ class BinaryFileViewer(QMainWindow):
             QMessageBox.critical(self, "Save Error", f"Could not save: {e}")
             return False
 
+    def confirm_discard(self) -> bool:
+        """True if closing now loses nothing, or the user accepts that it does."""
+        unsaved = []
+        if self.current_file_path and os.path.isfile(self.current_file_path):
+            with open(self.current_file_path, "rb") as f:
+                if f.read().hex().upper() != self._get_raw_hex():
+                    unsaved.append(os.path.basename(self.current_file_path))
+        elif self.undo_stack:
+            unsaved.append("the moveset")
+        if self.throw_data is not None and self.throw_file_path and os.path.isfile(self.throw_file_path):
+            with open(self.throw_file_path, "rb") as f:
+                if f.read() != self.throw_data.ToBytes():
+                    unsaved.append(os.path.basename(self.throw_file_path))
+        if not unsaved:
+            return True
+        return QMessageBox.question(
+            self, "Unsaved changes",
+            f"Changes to {' and '.join(unsaved)} are not saved. Continue and lose them?"
+        ) == QMessageBox.StandardButton.Yes
+
     # ── Helpers ───────────────────────────────────────────────────────
 
     def _get_raw_hex(self) -> str:
@@ -676,7 +658,8 @@ class BinaryFileViewer(QMainWindow):
         self.binary_text.setHtml(html)
         self.binary_text.blockSignals(False)
 
-    def _build_tree_item(self, comm: Command.BaseCommand, frames: List[int] = None, depth: int = 0) -> List[QStandardItem]:
+    def _build_tree_item(self, comm: Command.BaseCommand, frames: List[int] = None, depth: int = 0,
+                         anims: List[float] = None) -> List[QStandardItem]:
         """Returns the 3 column items for one top-level command row: [Command,
         Value (unused at this level), Frame]. Command stays the structural
         column-0 item that owns the field children (see setTreePosition(0) in
@@ -712,6 +695,7 @@ class BinaryFileViewer(QMainWindow):
         frame_item.setBackground(QBrush(QColor(bg)))
         frame_item.setForeground(QBrush(QColor(_dim_color(fg, bg))))
         frame_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        frame_item.setToolTip(format_anim_tooltip(anims))
 
         return [cmd_item, value_item, frame_item]
 
@@ -726,9 +710,9 @@ class BinaryFileViewer(QMainWindow):
             self.tree.model().clear()
             self.tree.model().setHorizontalHeaderLabels(["Command", "Value", "Frame"])
             self.commands = BinaryFileViewer.parse_moveset_file(binary_data)
-            frame_lists, depths = compute_layout(self.commands)
-            for comm, flist, depth in zip(self.commands, frame_lists, depths):
-                self.tree.model().appendRow(self._build_tree_item(comm, flist, depth))
+            frame_lists, anim_lists, depths = compute_layout(self.commands, self.frame_0_box.isChecked())
+            for comm, flist, alist, depth in zip(self.commands, frame_lists, anim_lists, depths):
+                self.tree.model().appendRow(self._build_tree_item(comm, flist, depth, alist))
             self.tree.resizeColumnToContents(0)
             self.tree.resizeColumnToContents(2)
             self._apply_column_layout()
@@ -756,17 +740,19 @@ class BinaryFileViewer(QMainWindow):
         Needed on any edit, since a WAIT/LOOP change shifts everything after it.
         Blocks model signals: setText() on an item already in the model fires
         dataChanged, which would otherwise re-enter on_tree_data_changed."""
-        frame_lists, depths = compute_layout(self.commands)
+        frame_lists, anim_lists, depths = compute_layout(self.commands, self.frame_0_box.isChecked())
         model = self.tree.model()
         model.blockSignals(True)
         try:
-            for row, (comm, flist, depth) in enumerate(zip(self.commands, frame_lists, depths)):
+            for row, (comm, flist, alist, depth) in enumerate(
+                    zip(self.commands, frame_lists, anim_lists, depths)):
                 cmd_item = model.item(row, 0)
                 if cmd_item:
                     cmd_item.setText(format_command_label(comm, depth))
                 frame_item = model.item(row, 2)
                 if frame_item:
                     frame_item.setText(format_frame_label(flist))
+                    frame_item.setToolTip(format_anim_tooltip(alist))
         finally:
             model.blockSignals(False)
 
@@ -1059,6 +1045,7 @@ def main():
     viewer = BinaryFileViewer()
     viewer.show()
     viewer._load_remix_data()
+    viewer.update_checker.check()
 
     sys.exit(app.exec())
 

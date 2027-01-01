@@ -1,4 +1,4 @@
-name: Build and release
+name: Test and release
 
 on:
   push:
@@ -10,25 +10,34 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    name: Build EXE and create release
+  release:
     runs-on: windows-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
+      - name: Start it the way a user does (downloads uv, Python and the packages)
+        shell: cmd
+        run: run.bat --check
 
-      - run: pip install -r requirements.txt pyinstaller==5.12.0
+      - name: Tests
+        shell: bash
+        run: .venv/Scripts/python.exe -m unittest discover -s tests
 
-      - run: pyinstaller Main.py --onefile -w --name Main
+      - name: Build the release zip
+        shell: bash
+        run: |
+          git archive --format=zip --add-virtual-file="SSB64MovesetEditor/VERSION:build-${{ github.run_number }}" \
+            --prefix=SSB64MovesetEditor/ -o SSB64MovesetEditor.zip HEAD
 
       - name: Create release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: build-${{ github.run_number }}
           name: Build ${{ github.run_number }}
           generate_release_notes: true
-          files: dist/Main.exe
+          body: |
+            **Windows:** download SSB64MovesetEditor.zip, extract it and run `run.bat`. Nothing else to install.
+            **Linux:** extract it and run `./run.sh`.
+            The editor offers to update itself when there is a newer build.
+          files: SSB64MovesetEditor.zip

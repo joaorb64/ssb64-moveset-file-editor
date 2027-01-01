@@ -804,6 +804,7 @@ class SWORD_TRAIL(BaseCommand):
 
 class SET_FRAME_SPEED_MULTIPLIER(BaseCommand):
     command_name = "Set Frame Speed Multiplier (Remix)"
+    same_frame = False
     command_size = 8
     speed_flag: DataType.UNSIGNED_INT
     fsm: DataType.FLOAT32
@@ -820,6 +821,12 @@ class SET_FRAME_SPEED_MULTIPLIER(BaseCommand):
         # Store only the 2 most significant bytes of the float
         fsm_hex = self.fsm.ToBytes()[:2].hex().upper()
         return self._hex[0:2] + sf_hex + fsm_hex
+
+
+class SET_FRAME_SPEED_MULTIPLIER_THIS_FRAME(SET_FRAME_SPEED_MULTIPLIER):
+    """DF XX YYYY — as D0, but the speed also applies to the frame that runs it."""
+    command_name = "Set Frame Speed Multiplier, from this frame (Extra)"
+    same_frame = True
 
 
 # ── Remix commands ────────────────────────────────────────────────────────────
@@ -1107,6 +1114,7 @@ _REMIX: dict = {
     0xDC: L_VOICE_SFX,
     0xDD: SET_HITBOX_HITLAG_MULT,
     0xDE: SET_HITBOX_DI_MULT,
+    0xDF: SET_FRAME_SPEED_MULTIPLIER_THIS_FRAME,
 }
 
 # COMMANDS is iterated by the GUI to populate the "Add command" menu.

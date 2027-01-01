@@ -1,0 +1,7 @@
+*.bat text eol=crlf
+*.sh text eol=lf
+.github export-ignore
+.vscode export-ignore
+.gitattributes export-ignore
+.gitignore export-ignore
+tests export-ignore

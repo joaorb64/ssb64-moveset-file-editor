@@ -1,19 +1,29 @@
 @echo off
+setlocal
+REM Starts the moveset editor. Nothing needs to be installed: uv (the Python manager) is
+REM downloaded into .tools, and it downloads Python and the packages. "run.bat --console" keeps
+REM the program's output in this window.
 cd /d "%~dp0"
+set "TOOLS=%~dp0.tools"
+set "UV_PYTHON_INSTALL_DIR=%TOOLS%\python"
+set "UV_PYTHON_PREFERENCE=only-managed"
 
-echo Checking for pipenv...
-python -m pip install --user --upgrade pipenv --quiet
+set "MSE_UV=%TOOLS%\uv.exe"
+if not exist "%MSE_UV%" for /f "delims=" %%I in ('where uv 2^>nul') do set "MSE_UV=%%I"
+if exist "%MSE_UV%" goto run
 
-echo Installing/updating dependencies...
-python -m pipenv install
-if errorlevel 1 (
-    echo Failed to install dependencies.
+set "ARCH=x86_64"
+if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "ARCH=aarch64"
+set "URL=https://github.com/astral-sh/uv/releases/latest/download/uv-%ARCH%-pc-windows-msvc.zip"
+echo Downloading uv from %URL% ...
+if not exist "%TOOLS%" mkdir "%TOOLS%"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -Uri '%URL%' -OutFile '%TOOLS%\uv.zip'; Expand-Archive -Force -Path '%TOOLS%\uv.zip' -DestinationPath '%TOOLS%'; Remove-Item '%TOOLS%\uv.zip'"
+if not exist "%MSE_UV%" (
+    echo Failed to download uv. Check your internet connection and try again.
     pause
     exit /b 1
 )
 
-echo Launching SSB64 Moveset Editor...
-python -m pipenv run python Main.py
-if errorlevel 1 (
-    pause
-)
+:run
+REM One line: an update may replace this file while it runs
+"%MSE_UV%" run --no-project scripts\launch.py %* & if errorlevel 1 (pause & exit /b 1) else (exit /b 0)
