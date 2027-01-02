@@ -140,6 +140,12 @@ class EFFECT_TYPE(UNSIGNED_INT):
     }
 
 
+class DAMAGE_TYPE(UNSIGNED_INT):
+    """A full damage type id, as set by the E0 command. Unlike the 4-bit
+    EFFECT_TYPE of a hitbox it can hold the custom types (0x10 and up)."""
+    template = dict(EFFECT_TYPE.template)
+
+
 class CONTOUR_STATE(UNSIGNED_INT):
     """FTSlopeContours (ftdef.h) is a bitmask: LFOOT=1, RFOOT=2, FULL=4."""
     template = {
@@ -488,6 +494,13 @@ def LoadRemixStuff(path="./output.log"):
 
         for match in re.findall(pattern, buildlog):
             EFFECT_TYPE.template[match[0]] = int(match[1], 16)
+            DAMAGE_TYPE.template[match[0]] = int(match[1], 16)
+
+        # Custom damage types (Extra)
+        pattern = re.compile(r"Added Custom Damage Type: (\w+) - ID is (\w+)")
+
+        for match in re.findall(pattern, buildlog):
+            DAMAGE_TYPE.template[match[0]] = int(match[1], 16)
 
         # GFX
         pattern = re.compile(

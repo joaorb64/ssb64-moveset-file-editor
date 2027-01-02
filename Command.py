@@ -1030,6 +1030,27 @@ class L_VOICE_SFX(BaseCommand):
                 + '0000' + f'{self.alt_sfx.value:04X}')
 
 
+class SET_HITBOX_DAMAGE_TYPE(BaseCommand):
+    """E0 XY ZZZZ — X=apply_all, Y=hitbox_id, ZZZZ=damage type. Overwrites the
+    type of an active hitbox, so it goes after the hitbox command."""
+    command_name = "Set Hitbox Damage Type (Extra)"
+    command_size = 8
+    apply_all: DataType.BOOL_TOGGLE
+    hitbox_id: DataType.UNSIGNED_INT
+    damage_type: DataType.DAMAGE_TYPE
+
+    def __init__(self, _hex: str):
+        super().__init__(_hex)
+        xy = int(_hex[2:4], 16)
+        self.apply_all   = DataType.BOOL_TOGGLE((xy >> 4) & 0xF)
+        self.hitbox_id   = DataType.UNSIGNED_INT(xy & 0xF)
+        self.damage_type = DataType.DAMAGE_TYPE(int(_hex[4:8], 16))
+
+    def ToHex(self):
+        xy = ((self.apply_all.value & 0xF) << 4) | (self.hitbox_id.value & 0xF)
+        return self._hex[0:2] + f'{xy:02X}' + f'{self.damage_type.value:04X}'
+
+
 # ── Unknown ───────────────────────────────────────────────────────────────────
 
 class UNKNOWN(BaseCommand):
@@ -1115,6 +1136,7 @@ _REMIX: dict = {
     0xDD: SET_HITBOX_HITLAG_MULT,
     0xDE: SET_HITBOX_DI_MULT,
     0xDF: SET_FRAME_SPEED_MULTIPLIER_THIS_FRAME,
+    0xE0: SET_HITBOX_DAMAGE_TYPE,
 }
 
 # COMMANDS is iterated by the GUI to populate the "Add command" menu.
